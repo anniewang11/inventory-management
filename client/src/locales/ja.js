@@ -338,6 +338,31 @@ export default {
     noTasks: 'タスクがありません。上記からタスクを追加してください！'
   },
 
+  // Purchase Order Modal
+  purchaseOrder: {
+    createTitle: '発注書を作成',
+    viewTitle: '発注書の詳細',
+    supplierName: 'サプライヤー名',
+    supplierNamePlaceholder: 'サプライヤー名を入力...',
+    quantity: '数量',
+    unitCost: '単価',
+    expectedDeliveryDate: '納品予定日',
+    notes: '備考',
+    notesPlaceholder: 'この発注に関する備考を入力...',
+    total: '合計',
+    status: 'ステータス',
+    createdDate: '作成日',
+    submit: '発注書を作成',
+    submitting: '作成中...',
+    validationError: '必須項目をすべて入力してください。',
+    createError: '発注書の作成に失敗しました。もう一度お試しください。',
+    statusPending: '保留中',
+    statusApproved: '承認済み',
+    statusShipped: '出荷済み',
+    statusDelivered: '納品済み',
+    statusCancelled: 'キャンセル済み'
+  },
+
   // Language
   language: {
     english: 'English',

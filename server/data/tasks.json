@@ -1,0 +1,16 @@
+[
+  {
+    "id": "task-1",
+    "title": "Review low-stock SKUs flagged in Inventory",
+    "priority": "high",
+    "dueDate": "2026-07-29",
+    "status": "pending"
+  },
+  {
+    "id": "task-2",
+    "title": "Confirm supplier pricing for Q3 restock plan",
+    "priority": "medium",
+    "dueDate": "2026-08-04",
+    "status": "pending"
+  }
+]

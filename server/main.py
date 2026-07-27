@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 from pydantic import BaseModel, Field
-from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders, restock_orders
+from mock_data import inventory_items, orders, demand_forecasts, backlog_items, spending_summary, monthly_spending, category_spending, recent_transactions, purchase_orders, restock_orders, tasks
 
 app = FastAPI(title="Factory Inventory Management System")
 
@@ -95,17 +95,6 @@ class DemandForecast(BaseModel):
     unit_cost: float
     lead_time_days: int
 
-class BacklogItem(BaseModel):
-    id: str
-    order_id: str
-    item_sku: str
-    item_name: str
-    quantity_needed: int
-    quantity_available: int
-    days_delayed: int
-    priority: str
-    has_purchase_order: Optional[bool] = False
-
 class PurchaseOrder(BaseModel):
     id: str
     backlog_item_id: str
@@ -116,6 +105,22 @@ class PurchaseOrder(BaseModel):
     status: str
     created_date: str
     notes: Optional[str] = None
+
+class BacklogItem(BaseModel):
+    id: str
+    order_id: str
+    item_sku: str
+    item_name: str
+    quantity_needed: int
+    quantity_available: int
+    days_delayed: int
+    priority: str
+    has_purchase_order: Optional[bool] = False
+    # Dashboard.vue decides between the "Create PO" and "View PO" buttons by
+    # reading purchase_order_id / purchase_order, so the backlog response must
+    # carry the full PO, not just the boolean flag (kept for compatibility).
+    purchase_order_id: Optional[str] = None
+    purchase_order: Optional[PurchaseOrder] = None
 
 class CreatePurchaseOrderRequest(BaseModel):
     backlog_item_id: str
@@ -169,6 +174,22 @@ class RestockOrderItemRequest(BaseModel):
 class CreateRestockOrderRequest(BaseModel):
     budget: Optional[float] = None
     items: List[RestockOrderItemRequest]
+
+class Task(BaseModel):
+    # id is a string ("task-N") so API tasks can never collide with the mock
+    # tasks in useAuth.js, which use small integer ids and are merged with
+    # these in the same list on the frontend.
+    id: str
+    title: str
+    priority: str
+    # camelCase to match the frontend task shape (useAuth.js / TasksModal.vue)
+    dueDate: str
+    status: str
+
+class CreateTaskRequest(BaseModel):
+    title: str
+    priority: str
+    dueDate: str
 
 def compute_restock_recommendations(forecasts: list, budget: float) -> dict:
     """Recommend restock quantities from demand forecasts within a budget (urgency-first greedy)."""
@@ -318,15 +339,101 @@ def create_restock_order(request: CreateRestockOrderRequest):
 @app.get("/api/backlog", response_model=List[BacklogItem])
 def get_backlog():
     """Get backlog items with purchase order status"""
-    # Add has_purchase_order flag to each backlog item
+    # Attach purchase order info to each backlog item
     result = []
     for item in backlog_items:
         item_dict = dict(item)
-        # Check if this backlog item has a purchase order
-        has_po = any(po["backlog_item_id"] == item["id"] for po in purchase_orders)
-        item_dict["has_purchase_order"] = has_po
+        # Dashboard.vue reads purchase_order_id/purchase_order to toggle its
+        # "Create PO" / "View PO" buttons; has_purchase_order is kept for
+        # backwards compatibility with the original boolean contract.
+        po = next((po for po in purchase_orders if po["backlog_item_id"] == item["id"]), None)
+        item_dict["has_purchase_order"] = po is not None
+        item_dict["purchase_order_id"] = po["id"] if po else None
+        item_dict["purchase_order"] = po
         result.append(item_dict)
     return result
+
+@app.get("/api/purchase-orders", response_model=List[PurchaseOrder])
+def get_purchase_orders():
+    """Get all purchase orders"""
+    return purchase_orders
+
+@app.post("/api/purchase-orders", response_model=PurchaseOrder, status_code=201)
+def create_purchase_order(request: CreatePurchaseOrderRequest):
+    """Create a purchase order for a backlog item; stored in memory only (resets on restart)"""
+    backlog_item = next((item for item in backlog_items if item["id"] == request.backlog_item_id), None)
+    if not backlog_item:
+        raise HTTPException(status_code=404, detail=f"Backlog item {request.backlog_item_id} not found")
+
+    # One PO per backlog item: the Dashboard hides "Create PO" once a PO
+    # exists, so a duplicate here can only come from a stale/tampered client.
+    if any(po["backlog_item_id"] == request.backlog_item_id for po in purchase_orders):
+        raise HTTPException(status_code=400, detail=f"Backlog item {request.backlog_item_id} already has a purchase order")
+
+    if request.quantity <= 0:
+        raise HTTPException(status_code=400, detail="Quantity must be greater than zero")
+    if request.unit_cost <= 0:
+        raise HTTPException(status_code=400, detail="Unit cost must be greater than zero")
+
+    po = {
+        "id": f"PO-{len(purchase_orders) + 1:04d}",
+        "backlog_item_id": request.backlog_item_id,
+        "supplier_name": request.supplier_name,
+        "quantity": request.quantity,
+        "unit_cost": request.unit_cost,
+        "expected_delivery_date": request.expected_delivery_date,
+        "status": "Pending",
+        "created_date": datetime.now().isoformat(timespec="seconds"),
+        "notes": request.notes,
+    }
+    purchase_orders.append(po)
+    return po
+
+@app.get("/api/tasks", response_model=List[Task])
+def get_tasks():
+    """Get all user tasks"""
+    return tasks
+
+# Monotonic id counter seeded from the initial data. A counter (not
+# max-existing-suffix or len+1) so deleting the highest-numbered task can
+# never cause its id to be reused for a later task (stale frontend refs).
+_next_task_suffix = max((int(t["id"].split("-")[1]) for t in tasks), default=0)
+
+@app.post("/api/tasks", response_model=Task, status_code=201)
+def create_task(request: CreateTaskRequest):
+    """Create a task; stored in memory only (resets on restart)"""
+    global _next_task_suffix
+    if request.priority not in ("high", "medium", "low"):
+        raise HTTPException(status_code=400, detail="Priority must be one of: high, medium, low")
+
+    _next_task_suffix += 1
+    task = {
+        "id": f"task-{_next_task_suffix}",
+        "title": request.title,
+        "priority": request.priority,
+        "dueDate": request.dueDate,
+        "status": "pending",
+    }
+    tasks.append(task)
+    return task
+
+@app.patch("/api/tasks/{task_id}", response_model=Task)
+def toggle_task(task_id: str):
+    """Toggle a task between pending and completed"""
+    task = next((t for t in tasks if t["id"] == task_id), None)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+    task["status"] = "completed" if task["status"] == "pending" else "pending"
+    return task
+
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: str):
+    """Delete a task"""
+    task = next((t for t in tasks if t["id"] == task_id), None)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+    tasks.remove(task)
+    return {"status": "deleted", "id": task_id}
 
 @app.get("/api/dashboard/summary")
 def get_dashboard_summary(

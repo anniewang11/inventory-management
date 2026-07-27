@@ -17,28 +17,48 @@ const currentCurrency = computed(() => {
 })
 
 export function useI18n() {
-  const t = (key, params = {}) => {
+  // Walk a dotted key path (e.g. "orders.itemsCount") through a translation
+  // object, returning undefined instead of throwing when a segment is missing.
+  const resolveKey = (dict, key) => {
     const keys = key.split('.')
-    let value = translations[currentLocale.value]
-
+    let value = dict
     for (const k of keys) {
       if (value && typeof value === 'object') {
         value = value[k]
       } else {
-        // If translation not found, try English as fallback
-        if (currentLocale.value !== 'en') {
-          let fallback = translations.en
-          for (const fk of keys) {
-            if (fallback && typeof fallback === 'object') {
-              fallback = fallback[fk]
-            } else {
-              break
-            }
-          }
-          if (fallback && typeof fallback === 'string') {
-            return replacePlaceholders(fallback, params)
-          }
+        return undefined
+      }
+    }
+    return value
+  }
+
+  const t = (key, params = {}) => {
+    // Minimal singular/plural support: when called with an exact count of 1
+    // and a "<key>One" variant exists (e.g. "orders.itemsCountOne"), prefer
+    // it so English reads "1 item" instead of "1 items". Only English needs
+    // this - Japanese counters don't change with quantity, so ja.js simply
+    // has no "One" keys and this lookup silently falls through to the base key.
+    let lookupKey = key
+    if (params.count === 1) {
+      const singularKey = `${key}One`
+      if (resolveKey(translations[currentLocale.value], singularKey) !== undefined) {
+        lookupKey = singularKey
+      }
+    }
+
+    let value = resolveKey(translations[currentLocale.value], lookupKey)
+
+    if (value === undefined) {
+      // If translation not found, try English as fallback (also honoring
+      // the singular preference so the fallback doesn't regress pluralization)
+      if (currentLocale.value !== 'en') {
+        let fallbackKey = key
+        if (params.count === 1 && resolveKey(translations.en, `${key}One`) !== undefined) {
+          fallbackKey = `${key}One`
         }
+        value = resolveKey(translations.en, fallbackKey)
+      }
+      if (typeof value !== 'string') {
         // If still not found, return the key itself
         return key
       }
